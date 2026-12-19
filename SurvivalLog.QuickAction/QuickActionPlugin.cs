@@ -50,7 +50,7 @@ public sealed class QuickActionPlugin : BasePlugin
 {
     public const string Guid = "com.local.survivallog.quickaction";
     public const string Name = "QuickAction";
-    public const string Version = "1.8.1";
+    public const string Version = "1.9.0";
 
     /// <summary>探索时钟倍速（Config_Chapter 实测 120；游戏更新后体感异常再改此处重编译）。</summary>
     internal const int Scale = 120;
@@ -270,7 +270,10 @@ internal sealed class QuickTicker : MonoBehaviour
                 if (System.IO.File.Exists(listPath))
                 {
                     using var r = new System.IO.StreamReader(listPath);
-                    stale = (r.ReadLine() ?? "").IndexOf("Type", StringComparison.Ordinal) < 0;
+                    var header = r.ReadLine() ?? "";
+                    int dataLines = 0;
+                    while (r.ReadLine() != null) dataLines++;
+                    stale = header.IndexOf("Type", StringComparison.Ordinal) < 0 || dataLines != dict.Count;
                 }
             }
             catch { }
@@ -379,6 +382,21 @@ internal sealed class QuickTicker : MonoBehaviour
     {
         9075,         // 上厕所（马桶家具本体，E_Action_Furniture_Bar_Toilet）
         1611, 9130,   // 正在种植（农活链 播种1610→正在种植→翻土1618，玩家种植的主体动作 7.5 秒）
+        // 1.2.24510 新增宠物玩家交互（Action/Pet_Interact，反汇编 AE_PetInteractSettle 实证结束固定结算）
+        9270,         // 抚摸宠物
+        9271,         // 陪宠物玩
+        9272,         // 给宠物喂零食
+        9273,         // 给宠物喂冻干
+        9363,         // 给狗处理伤口
+        // 历史遗留无引用玩家交互（Other=8，实证无周期收益、结束固定触发）
+        11,           // 整理物品
+        38,           // 解锁家具
+        63,           // 抓取场景老鼠
+        65,           // 切割
+        1920,         // 翻土重置
+        1931,         // 搜寻
+        9140,         // 整理冷藏
+        9141,         // 整理材料
     };
 
     /// <summary>
@@ -423,11 +441,25 @@ internal sealed class QuickTicker : MonoBehaviour
     };
 
     /// <summary>
+    /// 官方标为 ActionType=2 (Rest) 但实证非睡觉推进时间、走 Action/Furniture_Bar_Default、
+    /// 奖励 End/RewardSetId 固定发放的动作，豁免禁改并映射到指定分类。
+    /// </summary>
+    internal static readonly Dictionary<int, int> RestExemptCategory = new()
+    {
+        { 106, 5 },   // 放松zZZ……（懒人沙发，End 固定士气+3/体力+10/Buff12 + RewardSetId=9001）
+        { 252, 5 },   // 无聊，娱乐一下（电视/电脑/音响/书架休闲，End 固定士气+3）
+        { 253, 5 },   // 休息休息~（1.2.24510 改标 Rest(2)，End 固定体力+3）
+        { 9059, 4 },  // 消毒（仅 End 体力-10）
+        { 9191, 4 },  // 使用电台/接听（军用电台/军营电台，EC=8011 无周期效果，RewardSetId 固定发放）
+    };
+
+    /// <summary>
     /// 分类判定（每轮扫描现算；游戏更新新增内容自动归类）。
     /// 返回 0=不在任何可改分类（禁改/守卫），1=物品使用, 2=家具功能, 3=房屋维护, 4=杂项交互, 5=娱乐锻炼。
     /// </summary>
     private static int CategoryOf(int id, int type, HashSet<int> referenced)
     {
+        if (RestExemptCategory.TryGetValue(id, out var restCat)) return restCat;
         if (type == 2 || type == 5) return 0;                       // Rest / Social：禁改
         if (type == 1 || type == 6) return 1;                       // Food / Treatment
         if (type == 0) return 2;                                    // 家具功能桶
@@ -514,6 +546,32 @@ internal sealed class QuickTicker : MonoBehaviour
         return set;
     }
 
+    /// <summary>宠物自主 AI / 同步等待效果集：除玩家交互(Pet_Interact)与添猫砂(Pet_AddLitter)外一律拦截。</summary>
+    private static HashSet<int> BuildPetAiEffects(GameCore.HotUpdate.ConfigManager cm)
+    {
+        var set = new HashSet<int>();
+        try
+        {
+            foreach (var kv in cm._Config_Effect_Dict)
+            {
+                var e = kv.Value;
+                if (e == null) continue;
+                try
+                {
+                    var name = e.ConfigName;
+                    if (!string.IsNullOrEmpty(name)
+                        && name.StartsWith("Action/Pet_", StringComparison.Ordinal)
+                        && name != "Action/Pet_Interact"
+                        && name != "Action/Pet_AddLitter")
+                        set.Add(kv.Key);
+                }
+                catch { }
+            }
+        }
+        catch { }
+        return set;
+    }
+
     private static (int scanned, int changed, int restored,
         (int item, int furn, int maint, int misc, int fun) cat,
         (int interval, int banned, int unref, int instant) skipped,
@@ -524,6 +582,7 @@ internal sealed class QuickTicker : MonoBehaviour
         var lines = new List<string>();
         var overrides = QuickActionPlugin.ParseOverrides(QuickActionPlugin.Overrides.Value);
         var (positiveEffects, drainEffects) = BuildIntervalEffects(cm);
+        var petAiEffects = BuildPetAiEffects(cm);
         var referenced = BuildReferenced(cm);
 
         int itemMs = QuickActionPlugin.ItemMs.Value, furnMs = QuickActionPlugin.FurnMs.Value,
@@ -565,12 +624,19 @@ internal sealed class QuickTicker : MonoBehaviour
                     continue;
                 }
 
+                int ecid = 0;
+                try { ecid = a.EffectConfigID; } catch { }
+                if (ecid != 0 && petAiEffects.Contains(ecid))
+                {
+                    sUnref++;
+                    if (cur < orig - 1e-6f) { a.During = orig; restored++; } // 自愈只升不降（共管让位）
+                    continue;
+                }
+
                 // 周期结算守卫：正收益∝耗时的动作绝不改动（若历史会话被改过则自愈恢复）。
                 // FixedGainIds（固定收益放行名单）豁免：反汇编实证修理系耐久收益=Effect
                 // IntValue 固定值、与时长无关，周期守卫对它们误拦（挂的 Interval 是角色属性小账）
                 bool fixedGain = FixedGainIds.Contains(kv.Key);
-                int ecid = 0;
-                try { ecid = a.EffectConfigID; } catch { }
                 if (!fixedGain && ecid != 0 && positiveEffects.Contains(ecid))
                 {
                     sInterval++;
@@ -705,6 +771,7 @@ internal sealed class QuickTicker : MonoBehaviour
         try
         {
             var (positiveEffects, drainEffects) = BuildIntervalEffects(cm);
+            var petAiEffects = BuildPetAiEffects(cm);
             var referenced = BuildReferenced(cm);
             var rows = new List<(int cat, int id, string name, int ms)>();
             foreach (var kv in dict)
@@ -719,6 +786,7 @@ internal sealed class QuickTicker : MonoBehaviour
                 bool fixedGain = FixedGainIds.Contains(kv.Key);
                 int ecid = 0;
                 try { ecid = a.EffectConfigID; } catch { }
+                if (ecid != 0 && petAiEffects.Contains(ecid)) continue; // 宠物自主AI/同步等待（不进覆盖下拉，防覆写无效或打断同步）
                 if (!fixedGain && ecid != 0 && positiveEffects.Contains(ecid)) continue; // 周期正收益守卫
                 if (!fixedGain && ecid != 0 && drainEffects.Contains(ecid)
                     && !(t == 8 && (referenced.Contains(kv.Key) || BtInteractIds.Contains(kv.Key))))
