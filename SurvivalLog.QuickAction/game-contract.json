@@ -1,0 +1,39 @@
+{
+  "contractSpec": 1,
+  "verifiedGamekb": "2026-12-30_27783103",
+  "tables": [
+    {
+      "table": "Config_Action",
+      "cols": ["During", "ActionType", "EffectConfigID", "Name", "Name_Local"],
+      "keys": [6, 11, 25, 30, 38, 43, 44, 63, 65, 106, 118, 120, 252, 253, 1611, 1902, 1916, 1920, 1931, 9059, 9071, 9075, 9130, 9140, 9141, 9191, "9270..9273", 9363],
+      "watch": ["schema", "rowSemantics"],
+      "invariant": "按 ActionType 与引用轴改写 During（毫秒/1000*120，只减不增），拦截表外收益与周期正收益动作"
+    },
+    {
+      "table": "Config_Effect",
+      "cols": ["ConfigName", "ItemAttrInterval", "BuffInterval", "ItemSatietyInterval", "ItemMoraleInterval", "ItemStaminaInterval", "ItemHealthInterval", "ItemVitalityInterval", "BuffSatietyInterval", "BuffMoraleInterval", "BuffStaminaInterval", "BuffHealthInterval", "BuffVitalityInterval"],
+      "invariant": "周期结算收益守卫与宠物自主 AI 拦截（Action/Pet_* 仅放行 Pet_Interact/Pet_AddLitter）"
+    },
+    {
+      "table": "Config_FurnitureFunc",
+      "cols": ["ActionIds"],
+      "invariant": "Other(8) 动作玩家可触发引用轴来源之一"
+    },
+    {
+      "table": "Config_Item",
+      "cols": ["UseAction"],
+      "invariant": "Other(8) 动作玩家可触发引用轴来源之一"
+    }
+  ],
+  "enums": [
+    {
+      "type": "GameCore.HotUpdate.ActionType",
+      "used": [1, 2, 3, 4, 5, 6, 8, 10],
+      "watchNew": true,
+      "why": "映射 5 组加速开关，禁改 Rest(2)/Social(5)，新增分类需核对归属"
+    }
+  ],
+  "chains": [
+    "QuickTicker.Update -> Config_Action / Config_Effect / Config_FurnitureFunc / Config_Item -> CategoryOf -> Config_Action.During"
+  ]
+}
